@@ -1,8 +1,19 @@
-"""
-Data Structure Schemas.
+"""Data objects passed between the UART, processing, and UI layers."""
 
-Role:
-- Defines the Python dataclasses representing parsed telemetry.
-- Ensures strict typing and predictable attributes (e.g., packet.timestamp) 
-  so the UI and Storage modules know exactly what format to expect.
-"""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class UARTMessage:
+    msg_num: int
+    num_samples: int
+    timestamp_ms: int
+    samples: tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class PhaseMeasurement:
+    msg_num: int
+    elapsed_seconds: float
+    baseline_phase_degrees: float
+    phase_difference_degrees: float

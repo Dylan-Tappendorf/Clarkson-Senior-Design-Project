@@ -1,9 +1,37 @@
-"""
-Main Application Entry Point.
+"""Wire the UART reader, phase-processing worker, and live plot together."""
 
-Role:
-- Initializes thread-safe queues and shared memory buffers.
-- Spawns and manages the UART background thread and Data Processing thread.
-- Launches the main GUI event loop.
-- Catches exit events to safely close threads, release the COM port, and terminate.
-"""
+import queue
+import threading
+import tkinter as tk
+
+if __package__ and __package__.split(".")[0] == "MCU_GUI_Interface":
+    from .data_proccessing.data_engine import run_data_engine
+    from .hardware.uart_recv import UARTReader
+    from .ui.plot_manager import PlotManager
+else:
+    from data_proccessing.data_engine import run_data_engine
+    from hardware.uart_recv import UARTReader
+    from ui.plot_manager import PlotManager
+
+
+def main():
+    packet_queue = queue.Queue()
+    event_queue = queue.Queue()
+    stop_event = threading.Event()
+
+    root = tk.Tk()
+    PlotManager(root, event_queue, stop_event)
+
+    reader = UARTReader(packet_queue, event_queue, stop_event)
+    processor = threading.Thread(
+        target=run_data_engine,
+        args=(packet_queue, event_queue, stop_event),
+        daemon=True,
+    )
+    processor.start()
+    reader.start()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
