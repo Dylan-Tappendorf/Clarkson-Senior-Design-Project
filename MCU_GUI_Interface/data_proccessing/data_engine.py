@@ -86,6 +86,7 @@ def run_data_engine(packet_queue, event_queue, stop_event):
         except queue.Empty:
             continue
 
+        event_queue.put(message)
         try:
             measurement = processor.process(message)
         except ValueError as exc:

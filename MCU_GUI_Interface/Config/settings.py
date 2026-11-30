@@ -10,6 +10,7 @@ Role:
 SERIAL_PORT = "COM3"
 BAUD_RATE = 115200  # Match init_usart4() in main.c
 ADC_SAMPLE_RATE_HZ = 1_000_000.0  # 1.000 MHz
+ADC_REFERENCE_VOLTAGE_V = 3.3  # Nominal VDD; set to the measured board supply
 NUM_SAMPLES = 512
 BYTES_TO_READ = 1035
 SYNC_HEADER = b"\xaa\x55\xaa\x55"
