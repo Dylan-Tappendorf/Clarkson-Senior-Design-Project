@@ -21,7 +21,8 @@ def main():
 
     root = tk.Tk()
     reader = UARTReader(packet_queue, event_queue, stop_event)
-    PlotManager(root, event_queue, stop_event, reader.start)
+    plot_manager = PlotManager(root, event_queue, stop_event, reader.start)
+    plot_manager.set_reader(reader)
 
     processor = threading.Thread(
         target=run_data_engine,
