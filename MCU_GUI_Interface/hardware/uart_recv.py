@@ -15,6 +15,9 @@ else:
     from core.data_models import UARTMessage
 
 
+MAX_SAMPLES_PER_BURST = 65536
+
+
 def iter_uart_messages(ser, stop_event):
     while not stop_event.is_set():
         sync_byte = ser.read(1)
@@ -27,6 +30,10 @@ def iter_uart_messages(ser, stop_event):
             continue
 
         msg_num, num_samples, timestamp_ms = struct.unpack("<HII", header_rest)
+        if num_samples == 0 or num_samples > MAX_SAMPLES_PER_BURST:
+            print(f"Warning: Invalid sample count {num_samples} in message {msg_num}")
+            continue
+
         expected_payload_bytes = num_samples * 2
         payload_data = ser.read(expected_payload_bytes)
         if len(payload_data) != expected_payload_bytes:
@@ -36,7 +43,8 @@ def iter_uart_messages(ser, stop_event):
             )
             continue
 
-        samples = struct.unpack(f"<{num_samples}h", payload_data)
+        raw_samples = struct.unpack(f"<{num_samples}H", payload_data)
+        samples = tuple(val & 0x0FFF for val in raw_samples)
         yield UARTMessage(msg_num, num_samples, timestamp_ms, samples)
 
 

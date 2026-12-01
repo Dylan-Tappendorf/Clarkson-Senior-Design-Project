@@ -29,10 +29,21 @@ else:
 
 MAX_PLOT_POINTS = 2000
 PLOT_REFRESH_MS = 30
-VOLTAGE_WINDOW_SECONDS = 10.0
-ADC_CENTER_CODE = 2048
 ADC_FULL_SCALE_CODE = 4095
-UART_TIMESTAMP_MODULUS_MS = 1 << 32
+WAVEFORM_STARTUP_SAMPLES = 40
+
+
+def _waveform_cycle_bounds(samples):
+    search_start = min(WAVEFORM_STARTUP_SAMPLES, len(samples) // 10)
+    minima = [
+        index
+        for index in range(max(search_start, 1), len(samples) - 1)
+        if samples[index] <= samples[index - 1]
+        and samples[index] <= samples[index + 1]
+    ]
+    if len(minima) >= 2:
+        return minima[0], minima[-1] + 1
+    return search_start, len(samples)
 
 
 class PlotManager:
@@ -43,9 +54,8 @@ class PlotManager:
         self.start_collection = start_collection
         self.elapsed_data = deque(maxlen=MAX_PLOT_POINTS)
         self.phase_delta_data = deque(maxlen=MAX_PLOT_POINTS)
-        self.waveform_elapsed_data = deque()
-        self.waveform_voltage_data = deque()
-        self.first_sample_timestamp_ms = None
+        self.waveform_time_us = []
+        self.waveform_voltage_data = []
         self.paused = False
         self.reader = None
 
@@ -68,12 +78,13 @@ class PlotManager:
         (self.line,) = self.axes.plot([], [], color="#38BDF8", linewidth=2)
 
         self.waveform_axes = self.figure.add_subplot(212)
-        self.waveform_axes.set_title("Sampled Voltage Waveform (Last 10 Seconds)", color="#F9FAFB", fontsize=12, fontweight="bold")
-        self.waveform_axes.set_xlabel("Time since first message (seconds)")
-        self.waveform_axes.set_ylabel("Voltage (V; nominal 3.3 V VDD)")
+        self.waveform_axes.set_title("Latest Sampled Waveform", color="#F9FAFB", fontsize=12, fontweight="bold")
+        self.waveform_axes.set_xlabel("Time within burst (µs)")
+        self.waveform_axes.set_ylabel("AC voltage (V; burst mean removed)")
         self._style_axis(self.waveform_axes)
+        self.waveform_axes.axhline(0.0, color="#9CA3AF", linewidth=0.8, alpha=0.7)
         (self.waveform_line,) = self.waveform_axes.plot(
-            [], [], color="#FB923C", linewidth=1
+            [], [], color="#FB923C", linewidth=1.5, marker=".", markersize=2.5
         )
 
         plot_frame = tk.Frame(root, bg="#111827", padx=12, pady=4)
@@ -210,33 +221,21 @@ class PlotManager:
         if not message.samples:
             return False
 
-        if self.first_sample_timestamp_ms is None:
-            self.first_sample_timestamp_ms = message.timestamp_ms
-
-        message_elapsed_seconds = (
-            (message.timestamp_ms - self.first_sample_timestamp_ms)
-            % UART_TIMESTAMP_MODULUS_MS
-        ) / 1000.0
-        if self.waveform_elapsed_data:
-            self.waveform_elapsed_data.append(message_elapsed_seconds)
-            self.waveform_voltage_data.append(float("nan"))
-
-        for sample_index, sample in enumerate(message.samples):
-            elapsed_seconds = (
-                message_elapsed_seconds + sample_index / ADC_SAMPLE_RATE_HZ
-            )
-            voltage = (
-                (sample + ADC_CENTER_CODE)
-                * ADC_REFERENCE_VOLTAGE_V
-                / ADC_FULL_SCALE_CODE
-            )
-            self.waveform_elapsed_data.append(elapsed_seconds)
-            self.waveform_voltage_data.append(voltage)
-
-        cutoff = self.waveform_elapsed_data[-1] - VOLTAGE_WINDOW_SECONDS
-        while self.waveform_elapsed_data[0] < cutoff:
-            self.waveform_elapsed_data.popleft()
-            self.waveform_voltage_data.popleft()
+        sample_period_us = 1_000_000.0 / ADC_SAMPLE_RATE_HZ
+        voltages = [
+            sample * ADC_REFERENCE_VOLTAGE_V / ADC_FULL_SCALE_CODE
+            for sample in message.samples
+        ]
+        start, stop = _waveform_cycle_bounds(voltages)
+        displayed_voltages = voltages[start:stop]
+        dc_offset = sum(displayed_voltages) / len(displayed_voltages)
+        self.waveform_time_us = [
+            sample_index * sample_period_us
+            for sample_index in range(len(displayed_voltages))
+        ]
+        self.waveform_voltage_data = [
+            voltage - dc_offset for voltage in displayed_voltages
+        ]
         return True
 
     def _update_plot(self):
@@ -287,17 +286,17 @@ class PlotManager:
 
         if waveform_updated:
             self.waveform_line.set_data(
-                self.waveform_elapsed_data, self.waveform_voltage_data
+                self.waveform_time_us, self.waveform_voltage_data
             )
-            latest_time = self.waveform_elapsed_data[-1]
-            earliest_time = max(0.0, latest_time - VOLTAGE_WINDOW_SECONDS)
-            latest_time = max(
-                latest_time,
-                earliest_time + 1.0 / ADC_SAMPLE_RATE_HZ,
-            )
-            self.waveform_axes.set_xlim(earliest_time, latest_time)
+            latest_time_us = self.waveform_time_us[-1]
+            self.waveform_axes.set_xlim(0.0, max(latest_time_us, 1.0))
             self.waveform_axes.relim()
             self.waveform_axes.autoscale_view(scalex=False)
+            peak_voltage = max(
+                abs(voltage) for voltage in self.waveform_voltage_data
+            )
+            vertical_limit = max(peak_voltage * 1.1, 0.01)
+            self.waveform_axes.set_ylim(-vertical_limit, vertical_limit)
 
         if phase_updated or waveform_updated:
             self.canvas.draw_idle()
