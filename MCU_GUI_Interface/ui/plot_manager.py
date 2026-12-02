@@ -20,10 +20,18 @@ except ImportError:
 import serial.tools.list_ports
 
 if __package__ and "." in __package__:
-    from ..Config.settings import ADC_REFERENCE_VOLTAGE_V, ADC_SAMPLE_RATE_HZ
+    from ..Config.settings import (
+        ADC_REFERENCE_VOLTAGE_V,
+        ADC_SAMPLE_RATE_HZ,
+        CYCLES_TO_DISPLAY,
+    )
     from ..core.data_models import PhaseMeasurement, UARTMessage
 else:
-    from Config.settings import ADC_REFERENCE_VOLTAGE_V, ADC_SAMPLE_RATE_HZ
+    from Config.settings import (
+        ADC_REFERENCE_VOLTAGE_V,
+        ADC_SAMPLE_RATE_HZ,
+        CYCLES_TO_DISPLAY,
+    )
     from core.data_models import PhaseMeasurement, UARTMessage
 
 
@@ -42,8 +50,33 @@ def _waveform_cycle_bounds(samples):
         and samples[index] <= samples[index + 1]
     ]
     if len(minima) >= 2:
-        return minima[0], minima[-1] + 1
-    return search_start, len(samples)
+        start, stop = minima[0], minima[-1] + 1
+    else:
+        start, stop = search_start, len(samples)
+
+    mean = sum(samples) / len(samples)
+    crossings = []
+    for index in range(len(samples) - 1):
+        left = samples[index] - mean
+        right = samples[index + 1] - mean
+        if left <= 0 < right:
+            crossings.append(index - left / (right - left))
+
+    intervals = sorted(
+        crossings[index + 1] - crossings[index]
+        for index in range(len(crossings) - 1)
+    )
+    if intervals:
+        middle = len(intervals) // 2
+        period_samples = intervals[middle]
+        if len(intervals) % 2 == 0:
+            period_samples = (intervals[middle - 1] + period_samples) / 2
+        if stop - start < CYCLES_TO_DISPLAY * period_samples:
+            start, stop = 0, len(samples)
+    else:
+        period_samples = None
+
+    return start, stop, period_samples
 
 
 class PlotManager:
@@ -56,6 +89,7 @@ class PlotManager:
         self.phase_delta_data = deque(maxlen=MAX_PLOT_POINTS)
         self.waveform_time_us = []
         self.waveform_voltage_data = []
+        self.waveform_period_samples = None
         self.paused = False
         self.reader = None
 
@@ -226,7 +260,11 @@ class PlotManager:
             sample * ADC_REFERENCE_VOLTAGE_V / ADC_FULL_SCALE_CODE
             for sample in message.samples
         ]
-        start, stop = _waveform_cycle_bounds(voltages)
+        (
+            start,
+            stop,
+            self.waveform_period_samples,
+        ) = _waveform_cycle_bounds(voltages)
         displayed_voltages = voltages[start:stop]
         dc_offset = sum(displayed_voltages) / len(displayed_voltages)
         self.waveform_time_us = [
@@ -288,8 +326,18 @@ class PlotManager:
             self.waveform_line.set_data(
                 self.waveform_time_us, self.waveform_voltage_data
             )
+            sample_period_us = 1_000_000.0 / ADC_SAMPLE_RATE_HZ
             latest_time_us = self.waveform_time_us[-1]
-            self.waveform_axes.set_xlim(0.0, max(latest_time_us, 1.0))
+            if self.waveform_period_samples is not None:
+                window_us = (
+                    CYCLES_TO_DISPLAY
+                    * self.waveform_period_samples
+                    * sample_period_us
+                )
+                latest_time_us = min(latest_time_us, window_us)
+            self.waveform_axes.set_xlim(
+                0.0, max(latest_time_us, sample_period_us)
+            )
             self.waveform_axes.relim()
             self.waveform_axes.autoscale_view(scalex=False)
             peak_voltage = max(
