@@ -30,6 +30,7 @@ def iter_uart_messages(ser, stop_event):
             continue
 
         msg_num, num_samples, timestamp_ms = struct.unpack("<HII", header_rest)
+
         if num_samples == 0 or num_samples > MAX_SAMPLES_PER_BURST:
             print(f"Warning: Invalid sample count {num_samples} in message {msg_num}")
             continue
@@ -85,7 +86,7 @@ class UARTReader:
     def _read(self):
         while not self.stop_event.is_set():
             try:
-                with serial.Serial(self.serial_port, BAUD_RATE, timeout=1.0) as ser:
+                with serial.Serial(self.serial_port, BAUD_RATE, timeout=2.0) as ser:
                     self._serial = ser
                     ser.reset_input_buffer()
                     self.event_queue.put(

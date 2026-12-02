@@ -16,24 +16,22 @@ static void init_clocks(void) {
     CMU_ClockEnable(cmuClock_ADC0, true);
 }
 
-// ADC0 Configuration
+// ADC0 Configuration (Single-Channel ~1 MHz Mode)
 static void init_adc0(void) {
     ADC_Init_TypeDef adcInit = ADC_INIT_DEFAULT;
-
-    adcInit.prescale = ADC_PrescaleCalc(ADC_CLOCK_HZ, 0);
-    adcInit.timebase = ADC_TimebaseCalc(0);
+    adcInit.prescale   = ADC_PrescaleCalc(ADC_CLOCK_HZ, 0);
+    adcInit.timebase   = ADC_TimebaseCalc(0);
     adcInit.warmUpMode = adcWarmupNormal;
 
     ADC_Init(ADC0, &adcInit);
 
     // Single-ended conversions targeting ~1 MHz
-    // 12-bit conversion takes 13 SAR clock cycles.
-    // adcAcqTime4 (4 cycles) + 13 cycles = 17 cycles. 16MHz / 17 = ~941 kHz.
-    // (Use adcAcqTime2 for ~1.06 MHz)
+    // 12-bit conversion (13 SAR cycles) + adcAcqTime4 (4 cycles) = 17 cycles (~941 kHz)
     ADC_InitSingle_TypeDef adcInitSingle = ADC_INITSINGLE_DEFAULT;
-    adcInitSingle.reference = adcRefVDD;
+    adcInitSingle.reference  = adcRefVDD;
     adcInitSingle.resolution = adcRes12Bit;
-    adcInitSingle.acqTime = adcAcqTime4;
+    adcInitSingle.acqTime    = adcAcqTime4;
+    adcInitSingle.posSel     = ADC_PIN_VI;
 
     ADC_InitSingle(ADC0, &adcInitSingle);
 }
@@ -42,7 +40,7 @@ static void init_adc0(void) {
 static void init_usart4(void) {
     USART_InitAsync_TypeDef usart_init = USART_INITASYNC_DEFAULT;
     usart_init.baudrate = 115200;
-    usart_init.enable = usartEnable;
+    usart_init.enable   = usartEnable;
 
     USART_InitAsync(USART4, &usart_init);
 
@@ -50,7 +48,7 @@ static void init_usart4(void) {
     GPIO_PinModeSet(gpioPortH, 5, gpioModeInput, 0);
     GPIO_PinModeSet(gpioPortE, 1, gpioModePushPull, 1);
 
-    USART4->ROUTEPEN = USART_ROUTEPEN_RXPEN | USART_ROUTEPEN_TXPEN;
+    USART4->ROUTEPEN  = USART_ROUTEPEN_RXPEN | USART_ROUTEPEN_TXPEN;
     USART4->ROUTELOC0 = (USART_ROUTELOC0_RXLOC_LOC4) | (USART_ROUTELOC0_TXLOC_LOC4);
 }
 

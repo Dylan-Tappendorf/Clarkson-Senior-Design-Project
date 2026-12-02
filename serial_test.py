@@ -51,7 +51,7 @@ class SerialPlotter:
 
     def _read_serial(self):
         try:
-            with serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=1.0) as ser:
+            with serial.Serial(SERIAL_PORT, BAUD_RATE, timeout=2.0) as ser:
                 self.messages.put(("status", f"Listening on {SERIAL_PORT} at {BAUD_RATE} baud"))
 
                 while not self.stop_event.is_set():

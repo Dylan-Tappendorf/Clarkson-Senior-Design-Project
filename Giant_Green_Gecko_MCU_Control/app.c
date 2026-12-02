@@ -2,6 +2,7 @@
 
 extern volatile uint32_t system_time_ms;
 static uint16_t current_msg_number = 0;
+static volatile bool sync_triggered = false;
 
 static void uart_write_bytes(const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; i++) {
@@ -9,43 +10,48 @@ static void uart_write_bytes(const uint8_t *data, size_t len) {
     }
 }
 
-static void delay_ms(uint32_t ms) {
-    uint32_t start = system_time_ms;
-    while ((system_time_ms - start) < ms) {
-        __NOP();
+// PA13 is an odd-numbered pin, so it fires GPIO_ODD_IRQHandler
+void GPIO_ODD_IRQHandler(void) {
+    uint32_t flags = GPIO_IntGet();
+    GPIO_IntClear(flags);
+
+    if (flags & (1U << SYNC_PIN)) {
+        sync_triggered = true;
     }
 }
 
 void app_init(void) {
-    GPIO_PinModeSet(gpioPortA, 12, gpioModeDisabled, 0);
-    GPIO_PinModeSet(gpioPortA, 13, gpioModeDisabled, 0);
+    // Disable digital buffer on EXP Pin 3 (PA12) for clean analog input
+    GPIO_PinModeSet(ADC_PORT_VI, ADC_GPIO_PIN_VI, gpioModeDisabled, 0);
+
+    // Configure EXP Pin 5 (PA13) as rising-edge sync trigger input
+    GPIO_PinModeSet(SYNC_PORT, SYNC_PIN, gpioModeInput, 0);
+    GPIO_ExtIntConfig(SYNC_PORT, SYNC_PIN, SYNC_PIN, true, false, true);
+
+    NVIC_ClearPendingIRQ(GPIO_ODD_IRQn);
+    NVIC_EnableIRQ(GPIO_ODD_IRQn);
 }
 
 void app_process_action(void) {
+    // Wait until a rising edge arrives on EXP Pin 5 (PA13)
+    if (!sync_triggered) {
+        return;
+    }
+
     int16_t sample_buffer[NUM_SAMPLES];
 
-    // Capture the start timestamp before the sampling block
+    // Capture the start timestamp immediately after sync edge
     uint32_t start_time_ms = system_time_ms;
 
-    // Configure single channel hardware for burst (Using VI as example)
-    ADC_InitSingle_TypeDef singleInit = ADC_INITSINGLE_DEFAULT;
-    singleInit.reference = adcRefVDD;
-    singleInit.resolution = adcRes12Bit;
-    singleInit.acqTime = adcAcqTime4;
-    singleInit.posSel = ADC_PIN_VI;
-
-    ADC_InitSingle(ADC0, &singleInit);
     ADC0->SINGLEFIFOCLEAR = ADC_SINGLEFIFOCLEAR_SINGLEFIFOCLEAR;
 
-    // 1. High-speed sampling loop (~1 MHz)
+    // 1. High-speed single-channel sampling loop (~941 kHz)
     for (int i = 0; i < NUM_SAMPLES; i++) {
         ADC_Start(ADC0, adcStartSingle);
         while (!(ADC0->STATUS & ADC_STATUS_SINGLEDV));
 
         uint32_t raw_adc = ADC_DataSingleGet(ADC0);
-
-        // Convert 12-bit unsigned (0-4095) to 16-bit signed by centering at 0
-        sample_buffer[i] = (int16_t)((int32_t)raw_adc - 2048);
+        sample_buffer[i] = (int16_t)(raw_adc & 0x0FFFU);
     }
 
     // 2. Construct 11-Byte Header
@@ -73,10 +79,10 @@ void app_process_action(void) {
 
     // 3. Transmit header then binary payload
     uart_write_bytes(header, sizeof(header));
-    uart_write_bytes((const uint8_t*)sample_buffer, sizeof(sample_buffer));
+    uart_write_bytes((const uint8_t *)sample_buffer, sizeof(sample_buffer));
 
     current_msg_number++;
 
-    // Brief delay to prevent swamping UART (adjust based on application needs)
-    delay_ms(100);
+    // Clear flag after UART transmission finishes so edges occurring mid-transfer are ignored
+    sync_triggered = false;
 }

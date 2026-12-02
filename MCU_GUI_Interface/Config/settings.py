@@ -9,9 +9,11 @@ Role:
 """
 SERIAL_PORT = "COM3"
 BAUD_RATE = 115200  # Match init_usart4() in main.c
-ADC_SAMPLE_RATE_HZ = 1_000_000.0  # 1.000 MHz
+ADC_SAMPLE_RATE_HZ = (
+    16_000_000.0 / 17 / 200
+)  # ADC clock / conversion cycles / decimation
 ADC_REFERENCE_VOLTAGE_V = 3.3  # Nominal VDD; set to the measured board supply
-NUM_SAMPLES = 512
+NUM_SAMPLES = 5001  # Includes both endpoints of a 1 Hz period
 BYTES_TO_READ = 1035
 SYNC_HEADER = b"\xaa\x55\xaa\x55"
 CYCLES_TO_DISPLAY = 5
