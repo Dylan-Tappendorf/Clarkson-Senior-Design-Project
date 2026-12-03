@@ -233,15 +233,12 @@ class PlotManager:
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         destination = folder / f"gui_screenshot_{timestamp}.png"
         try:
-            if ImageGrab is not None:
-                self.root.update_idletasks()
-                x = self.root.winfo_rootx()
-                y = self.root.winfo_rooty()
-                width = self.root.winfo_width()
-                height = self.root.winfo_height()
-                ImageGrab.grab(bbox=(x, y, x + width, y + height)).save(destination)
-            else:
-                self.canvas.print_png(destination)
+            if ImageGrab is None:
+                self.status_label.config(text="Screenshot failed: Pillow is required")
+                return
+
+            self.root.update_idletasks()
+            ImageGrab.grab(all_screens=True).save(destination)
             self.status_label.config(text=f"Screenshot saved: {destination.name}")
         except Exception as exc:
             self.status_label.config(text=f"Screenshot failed: {exc}")
