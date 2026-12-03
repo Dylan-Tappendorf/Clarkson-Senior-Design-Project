@@ -4,8 +4,7 @@ import serial
 import serial.tools.list_ports
 import threading
 import queue
-import re
-from collections import deque
+import struct
 
 import matplotlib
 matplotlib.use("TkAgg")
@@ -13,31 +12,34 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 import matplotlib.pyplot as plt
 
 
+MESSAGE_TYPE_ADC_BURST_PHASE = 0x02
+HEADER_SIZE = 11
+NUM_SAMPLES = 512
+PAYLOAD_SIZE = NUM_SAMPLES * 4
+
+
+def decode_phase_payload(payload, sample_count):
+    if sample_count != NUM_SAMPLES or len(payload) != sample_count * 4:
+        return None
+
+    phase_offset = sample_count * 2
+    phase_centidegrees = struct.unpack_from(
+        "<{}h".format(sample_count), payload, phase_offset
+    )
+    return [value / 100.0 for value in phase_centidegrees]
+
+
 class LiveLidarGUI:
     def __init__(self, root):
         self.root = root
-        self.root.title("EFM32 Live UART LiDAR Dashboard")
-        self.root.geometry("950x650")
+        self.root.title("MCU Hilbert Phase Viewer")
+        self.root.geometry("950x600")
         self.root.configure(bg="#1e1e2e")
 
         self.serial_port = None
         self.is_connected = False
         self.data_queue = queue.Queue()
-
-        self.max_pts = 50
-        self.x_data = deque(maxlen=self.max_pts)
-        self.phase_data = deque(maxlen=self.max_pts)
-        self.vi_data = deque(maxlen=self.max_pts)
-        self.vq_data = deque(maxlen=self.max_pts)
-        self.sample_index = 0
-
-        self.pattern = re.compile(
-            r"Vi:[ \t]*([+-]?\d+(?:\.\d+)?)\s*V"
-            r".*?Vq:[ \t]*([+-]?\d+(?:\.\d+)?)\s*V"
-            r".*?Vctrl:[ \t]*([+-]?\d+(?:\.\d+)?)\s*V"
-            r".*?Phase:[ \t]*([+-]?\d+(?:\.\d+)?)\s*deg",
-            re.IGNORECASE
-        )
+        self.phase_data = []
 
         self._build_ui()
         self._poll_uart_queue()
@@ -82,33 +84,17 @@ class LiveLidarGUI:
         )
         self.status_label.pack(side="right", padx=10)
 
-        cards_frame = tk.Frame(self.root, bg="#1e1e2e", pady=10)
-        cards_frame.pack(fill="x", padx=15)
-
-        self.val_phase = self._add_card(cards_frame, "PHASE SHIFT", "-- °", "#f9e2af", 0)
-        self.val_vi = self._add_card(cards_frame, "IN-PHASE (Vi)", "-- V", "#89b4fa", 1)
-        self.val_vq = self._add_card(cards_frame, "QUADRATURE (Vq)", "-- V", "#cba6f7", 2)
-        self.val_vctrl = self._add_card(cards_frame, "CONTROL (Vctrl)", "-- V", "#74c7ec", 3)
-
         plt.style.use("dark_background")
-        self.fig, (self.ax1, self.ax2) = plt.subplots(2, 1, figsize=(8, 4), sharex=True)
+        self.fig, self.ax = plt.subplots(figsize=(8, 4))
         self.fig.patch.set_facecolor("#1e1e2e")
+        self.ax.set_facecolor("#181825")
 
-        self.ax1.set_facecolor("#181825")
-        self.ax2.set_facecolor("#181825")
-
-        (self.line_phase,) = self.ax1.plot([], [], color="#f9e2af", lw=2, label="Phase Shift (°)")
-        (self.line_vi,) = self.ax2.plot([], [], color="#89b4fa", lw=1.5, label="Vi (V)")
-        (self.line_vq,) = self.ax2.plot([], [], color="#cba6f7", lw=1.5, label="Vq (V)")
-
-        self.ax1.set_ylabel("Phase (°)", color="#cdd6f4")
-        self.ax1.grid(True, color="#313244", linestyle="--", alpha=0.5)
-        self.ax1.legend(loc="upper left")
-
-        self.ax2.set_ylabel("Voltage (V)", color="#cdd6f4")
-        self.ax2.set_xlabel("UART Samples Received", color="#cdd6f4")
-        self.ax2.grid(True, color="#313244", linestyle="--", alpha=0.5)
-        self.ax2.legend(loc="upper left")
+        (self.line_phase,) = self.ax.plot([], [], color="#f9e2af", lw=2)
+        self.ax.set_ylabel("Phase (degrees)", color="#cdd6f4")
+        self.ax.set_xlabel("Sample index", color="#cdd6f4")
+        self.ax.set_xlim(0, NUM_SAMPLES - 1)
+        self.ax.set_ylim(-180, 180)
+        self.ax.grid(True, color="#313244", linestyle="--", alpha=0.5)
 
         self.fig.tight_layout()
 
@@ -117,16 +103,6 @@ class LiveLidarGUI:
 
         self.canvas = FigureCanvasTkAgg(self.fig, master=plot_container)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
-
-    def _add_card(self, parent, title, text_init, text_color, col_idx):
-        box = tk.Frame(parent, bg="#2b2b3b", padx=15, pady=10)
-        box.grid(row=0, column=col_idx, sticky="nsew", padx=5)
-        parent.grid_columnconfigure(col_idx, weight=1)
-
-        tk.Label(box, text=title, fg="#a6adc8", bg="#2b2b3b", font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        lbl = tk.Label(box, text=text_init, fg=text_color, bg="#2b2b3b", font=("Segoe UI", 18, "bold"))
-        lbl.pack(anchor="w", pady=(2, 0))
-        return lbl
 
     def _refresh_com_ports(self):
         available_ports = [p.device for p in serial.tools.list_ports.comports()]
@@ -171,53 +147,65 @@ class LiveLidarGUI:
         self.status_label.config(text="UART Disconnected", fg="#f38ba8")
 
     def _uart_read_thread(self):
+        receive_buffer = bytearray()
+        message_type = bytes((MESSAGE_TYPE_ADC_BURST_PHASE,))
+
         while self.is_connected and self.serial_port and self.serial_port.is_open:
             try:
-                if self.serial_port.in_waiting > 256:
-                    self.serial_port.reset_input_buffer()
+                data = self.serial_port.read(256)
+                if not data:
+                    continue
+                receive_buffer.extend(data)
 
-                raw_line = self.serial_port.readline().decode("utf-8", errors="ignore").strip()
-                if raw_line:
-                    self.data_queue.put(raw_line)
-            except Exception:
+                while True:
+                    sync_index = receive_buffer.find(message_type)
+                    if sync_index < 0:
+                        del receive_buffer[:-HEADER_SIZE + 1]
+                        break
+                    if sync_index > 0:
+                        del receive_buffer[:sync_index]
+                    if len(receive_buffer) < HEADER_SIZE:
+                        break
+
+                    sample_count = struct.unpack_from("<I", receive_buffer, 3)[0]
+                    if sample_count != NUM_SAMPLES:
+                        del receive_buffer[0]
+                        continue
+
+                    packet_size = HEADER_SIZE + PAYLOAD_SIZE
+                    if len(receive_buffer) < packet_size:
+                        break
+
+                    payload = receive_buffer[HEADER_SIZE:packet_size]
+                    phase_values = decode_phase_payload(payload, sample_count)
+                    del receive_buffer[:packet_size]
+                    if phase_values is not None:
+                        self.data_queue.put(("phase", phase_values))
+            except (serial.SerialException, OSError) as err:
+                if self.is_connected:
+                    self.data_queue.put(("error", str(err)))
                 break
 
     def _poll_uart_queue(self):
-        while not self.data_queue.empty():
-            raw_line = self.data_queue.get()
-            self._update_gui_from_uart_string(raw_line)
+        while True:
+            try:
+                message_type, payload = self.data_queue.get_nowait()
+            except queue.Empty:
+                break
+
+            if message_type == "phase":
+                self._update_gui_from_phase(payload)
+            else:
+                self.status_label.config(
+                    text="UART Error: {}".format(payload), fg="#f38ba8"
+                )
 
         self.root.after(30, self._poll_uart_queue)
 
-    def _update_gui_from_uart_string(self, raw_line):
-        match = self.pattern.search(raw_line)
-        if match:
-            vi_val = float(match.group(1))
-            vq_val = float(match.group(2))
-            vctrl_val = float(match.group(3))
-            phase_val = float(match.group(4))
-
-            self.val_phase.config(text=f"{phase_val:.2f} °")
-            self.val_vi.config(text=f"{vi_val:.2f} V")
-            self.val_vq.config(text=f"{vq_val:.2f} V")
-            self.val_vctrl.config(text=f"{vctrl_val:.2f} V")
-
-            self.sample_index += 1
-            self.x_data.append(self.sample_index)
-            self.phase_data.append(phase_val)
-            self.vi_data.append(vi_val)
-            self.vq_data.append(vq_val)
-
-            self.line_phase.set_data(self.x_data, self.phase_data)
-            self.line_vi.set_data(self.x_data, self.vi_data)
-            self.line_vq.set_data(self.x_data, self.vq_data)
-
-            self.ax1.relim()
-            self.ax1.autoscale_view()
-            self.ax2.relim()
-            self.ax2.autoscale_view()
-
-            self.canvas.draw_idle()
+    def _update_gui_from_phase(self, phase_values):
+        self.phase_data = phase_values
+        self.line_phase.set_data(range(len(self.phase_data)), self.phase_data)
+        self.canvas.draw_idle()
 
     def _on_close(self):
         self._disconnect_uart()

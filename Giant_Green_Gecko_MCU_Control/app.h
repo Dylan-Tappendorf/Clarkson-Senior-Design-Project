@@ -23,7 +23,7 @@
 
 // --- Message & Buffer Configuration ---
 #define NUM_SAMPLES         512
-#define MSG_TYPE_ADC_BURST  0x01
+#define MSG_TYPE_ADC_BURST_PHASE 0x02
 
 void app_init(void);
 void app_process_action(void);
